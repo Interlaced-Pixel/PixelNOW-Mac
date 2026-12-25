@@ -88,6 +88,7 @@ actor CatalogImageCache {
     private var queuedPrefetchURLs: Set<URL> = []
     private var metadataIndex: [String: StoredImageMetadata]?
     private var storedByteCount = 0
+    private var cacheGeneration: UInt64 = 0
 
     private let maximumCacheAge: TimeInterval = 14 * 24 * 60 * 60
     private let maximumStoredBytes = 512 * 1024 * 1024
@@ -112,13 +113,15 @@ actor CatalogImageCache {
 
     func image(for url: URL, onProgress: CatalogImageProgressHandler? = nil) async -> CatalogCachedImageData? {
         if let cached = memoryCache.object(forKey: url as NSURL) {
+            let generation = cacheGeneration
             if let onProgress {
                 let byteCount = Int64(cached.value.data.count)
                 await onProgress(CatalogImageLoadProgress(status: .loaded, receivedBytes: byteCount, expectedBytes: byteCount))
             }
-            return cached.value
+            return generation == cacheGeneration ? cached.value : nil
         }
 
+        let generation = cacheGeneration
         let loadID: UUID
         let loadTask: Task<CatalogCachedImageData?, Never>
         let observerID: UUID?
@@ -140,7 +143,7 @@ actor CatalogImageCache {
             observerID = onProgress == nil ? nil : UUID()
             let task = Task<CatalogCachedImageData?, Never> { [weak self] in
                 guard let self else { return nil }
-                return await self.loadImage(for: url, loadID: loadID)
+                return await self.loadImage(for: url, loadID: loadID, generation: generation)
             }
             loadTask = task
             var observers: [UUID: CatalogImageProgressHandler] = [:]
@@ -169,9 +172,11 @@ actor CatalogImageCache {
                 )
             }
             await publish(finalProgress, for: url, loadID: loadID)
-            inFlightLoads[url] = nil
+            if inFlightLoads[url]?.id == loadID {
+                inFlightLoads[url] = nil
+            }
         }
-        return result
+        return generation == cacheGeneration ? result : nil
     }
 
     func prefetch(
@@ -216,20 +221,21 @@ actor CatalogImageCache {
     }
 
     func loadingArtwork(for url: URL, targetPixelSize: CGSize, focalPoint: CGPoint = CGPoint(x: 0.5, y: 0.5)) async -> CatalogCachedImageData? {
+        let generation = cacheGeneration
         let width = max(1, Int(targetPixelSize.width.rounded()))
         let height = max(1, Int(targetPixelSize.height.rounded()))
         let focalX = min(max(focalPoint.x, 0), 1)
         let focalY = min(max(focalPoint.y, 0), 1)
         let key = "\(cacheKey(for: url))|\(width)x\(height)|\(Int(focalX * 1000))x\(Int(focalY * 1000))" as NSString
         if let cached = loadingArtworkCache.object(forKey: key) { return cached.value }
-        guard let source = await image(for: url), !Task.isCancelled else { return nil }
+        guard let source = await image(for: url), generation == cacheGeneration, !Task.isCancelled else { return nil }
         guard let processed = await Self.processLoadingArtwork(
             source.data,
             targetWidth: width,
             targetHeight: height,
             focalX: focalX,
             focalY: focalY
-        ), !Task.isCancelled else { return nil }
+        ), generation == cacheGeneration, !Task.isCancelled else { return nil }
         loadingArtworkCache.setObject(CatalogCachedImageBox(value: processed), forKey: key, cost: memoryCost(for: processed))
         return processed
     }
@@ -241,8 +247,13 @@ actor CatalogImageCache {
 
     func clear() -> Bool {
         do {
-            try FileManager.default.removeItem(at: cacheDirectory)
-            ensureCacheDirectory()
+            if FileManager.default.fileExists(atPath: cacheDirectory.path) {
+                try FileManager.default.removeItem(at: cacheDirectory)
+            }
+            try FileManager.default.createDirectory(at: cacheDirectory, withIntermediateDirectories: true)
+            cacheGeneration &+= 1
+            for load in inFlightLoads.values { load.task.cancel() }
+            inFlightLoads.removeAll()
             memoryCache.removeAllObjects()
             loadingArtworkCache.removeAllObjects()
             prefetchQueue.removeAll()
@@ -306,15 +317,16 @@ actor CatalogImageCache {
         startPrefetchTaskIfNeeded()
     }
 
-    private func loadImage(for url: URL, loadID: UUID) async -> CatalogCachedImageData? {
+    private func loadImage(for url: URL, loadID: UUID, generation: UInt64) async -> CatalogCachedImageData? {
+        guard generation == cacheGeneration, !Task.isCancelled else { return nil }
         if let stored = loadStoredImage(for: url) {
             if stored.isFresh {
                 return stored.imageData
             }
-            refreshStoredImage(for: url, eTag: stored.eTag, lastModified: stored.lastModified)
+            refreshStoredImage(for: url, eTag: stored.eTag, lastModified: stored.lastModified, generation: generation)
             return stored.imageData
         }
-        return await downloadAndStoreImage(for: url, eTag: "", lastModified: "", loadID: loadID)
+        return await downloadAndStoreImage(for: url, eTag: "", lastModified: "", loadID: loadID, generation: generation)
     }
 
     private func publish(_ progress: CatalogImageLoadProgress, for url: URL, loadID: UUID) async {
@@ -403,10 +415,10 @@ actor CatalogImageCache {
         return StoredImage(imageData: imageData, isFresh: Date().timeIntervalSince(metadata.updatedAt) < maximumCacheAge, eTag: metadata.eTag, lastModified: metadata.lastModified)
     }
 
-    private func refreshStoredImage(for url: URL, eTag: String, lastModified: String) {
+    private func refreshStoredImage(for url: URL, eTag: String, lastModified: String, generation: UInt64) {
         Task(priority: .background) { [weak self] in
             guard let self else { return }
-            _ = await self.downloadAndStoreImage(for: url, eTag: eTag, lastModified: lastModified)
+            _ = await self.downloadAndStoreImage(for: url, eTag: eTag, lastModified: lastModified, generation: generation)
         }
     }
 
@@ -414,8 +426,10 @@ actor CatalogImageCache {
         for url: URL,
         eTag: String,
         lastModified: String,
-        loadID: UUID? = nil
+        loadID: UUID? = nil,
+        generation: UInt64
     ) async -> CatalogCachedImageData? {
+        guard generation == cacheGeneration, !Task.isCancelled else { return nil }
         var request = URLRequest(url: url)
         request.cachePolicy = .reloadIgnoringLocalCacheData
         request.timeoutInterval = 30
@@ -472,6 +486,7 @@ actor CatalogImageCache {
                 await MainActor.run { Log.warning(.cache, "Catalog image response was not HTTP url=\(url.absoluteString)") }
                 return nil
             }
+            guard generation == cacheGeneration, !Task.isCancelled else { return nil }
             if httpResponse.statusCode == 304 {
                 markStoredImageFresh(for: url)
                 await MainActor.run { Log.debug(.cache, "Catalog image cache validated url=\(url.absoluteString)") }
@@ -485,6 +500,7 @@ actor CatalogImageCache {
                 await MainActor.run { Log.warning(.cache, "Catalog image data could not be decoded url=\(url.absoluteString) bytes=\(data.count)") }
                 return nil
             }
+            guard generation == cacheGeneration, !Task.isCancelled else { return nil }
             let imageData = CatalogCachedImageData(data: data, image: image)
             store(imageData: imageData, response: httpResponse, for: url)
             await MainActor.run { Log.debug(.cache, "Catalog image cached url=\(url.absoluteString) bytes=\(data.count)") }
