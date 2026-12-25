@@ -329,7 +329,7 @@ final class GameDataCache: NSObject, @unchecked Sendable {
         result.searchQuery = dictionary["q"] as? String ?? ""
         result.selectedSortId = dictionary["so"] as? String ?? ""
         result.selectedFilterIds = dictionary["sf"] as? [String] ?? []
-        result.games = (dictionary["g"] as? [Any] ?? []).map(gameInfo).filter { !$0.id.isEmpty || !$0.title.isEmpty }
+        result.games = (dictionary["g"] as? [Any] ?? []).map(gameInfo).filter { !$0.id.isEmpty && !$0.title.isEmpty }
         return result
     }
 
