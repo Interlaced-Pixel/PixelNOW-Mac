@@ -25,14 +25,11 @@ final class CatalogSelectionStore: ObservableObject {
             guard identities.insert(identity).inserted else { continue }
             result.append(game)
         }
-        
-        if games.count == result.count,
-           games.indices.allSatisfy({ Self.gameIdentity(games[$0]) == Self.gameIdentity(result[$0]) }) {
-            return
-        }
+        let selectedIdentity = selectedGame.map(Self.gameIdentity)
+        let gamesChanged = games.count != result.count ||
+            !games.indices.allSatisfy { Self.gameIdentity(games[$0]) == Self.gameIdentity(result[$0]) }
+        if gamesChanged { games = result }
 
-        games = result
-        
         if let initial = initiallySelectedIdentity, !initial.isEmpty {
             if let index = games.firstIndex(where: { Self.gameIdentity($0) == initial }) {
                 selectedIndex = index
@@ -40,9 +37,12 @@ final class CatalogSelectionStore: ObservableObject {
                 return
             }
         }
-        
-        if !games.isEmpty && !games.indices.contains(selectedIndex) {
-            selectedIndex = 0
+        if gamesChanged {
+            if let selectedIdentity, let index = games.firstIndex(where: { Self.gameIdentity($0) == selectedIdentity }) {
+                selectedIndex = index
+            } else if !games.indices.contains(selectedIndex) {
+                selectedIndex = 0
+            }
         }
     }
 
