@@ -7,6 +7,7 @@ public final class StreamRecordingMicrophoneCapturer: NSObject, AVCaptureAudioDa
     private let captureSession = AVCaptureSession()
     private let captureQueue = DispatchQueue(label: "io.opencg.pixelnow.recording.mic.capture", qos: .userInitiated)
     private var isRunning = false
+    private var shouldRun = false
     private let preferredDeviceId: String
     public var onAudioSample: (@Sendable (CMSampleBuffer) -> Void)?
 
@@ -17,15 +18,17 @@ public final class StreamRecordingMicrophoneCapturer: NSObject, AVCaptureAudioDa
 
     public func start() {
         captureQueue.async { [weak self] in
-            guard let self, !self.isRunning else { return }
+            guard let self, !self.shouldRun else { return }
+            self.shouldRun = true
             self.setupAndStartSession()
         }
     }
 
     public func stop() {
         captureQueue.async { [weak self] in
-            guard let self, self.isRunning else { return }
-            self.captureSession.stopRunning()
+            guard let self else { return }
+            self.shouldRun = false
+            if self.captureSession.isRunning { self.captureSession.stopRunning() }
             for input in self.captureSession.inputs {
                 self.captureSession.removeInput(input)
             }
@@ -55,25 +58,30 @@ public final class StreamRecordingMicrophoneCapturer: NSObject, AVCaptureAudioDa
     }
 
     private func startSessionWithSelectedDevice() {
-        guard !isRunning else { return }
+        guard shouldRun, !isRunning else { return }
         let device = selectAudioDevice()
         guard let device else { return }
         do {
             let input = try AVCaptureDeviceInput(device: device)
             captureSession.beginConfiguration()
-            if captureSession.canAddInput(input) {
-                captureSession.addInput(input)
+            guard captureSession.canAddInput(input) else {
+                captureSession.commitConfiguration()
+                return
             }
+            captureSession.addInput(input)
             let output = AVCaptureAudioDataOutput()
             output.setSampleBufferDelegate(self, queue: captureQueue)
-            if captureSession.canAddOutput(output) {
-                captureSession.addOutput(output)
+            guard captureSession.canAddOutput(output) else {
+                captureSession.removeInput(input)
+                captureSession.commitConfiguration()
+                return
             }
+            captureSession.addOutput(output)
             captureSession.commitConfiguration()
             captureSession.startRunning()
-            isRunning = true
+            isRunning = captureSession.isRunning
         } catch {
-            captureSession.commitConfiguration()
+            isRunning = false
         }
     }
 
@@ -92,7 +100,7 @@ public final class StreamRecordingMicrophoneCapturer: NSObject, AVCaptureAudioDa
     }
 
     public func captureOutput(_ output: AVCaptureOutput, didOutput sampleBuffer: CMSampleBuffer, from connection: AVCaptureConnection) {
-        guard isRunning else { return }
+        guard shouldRun, isRunning else { return }
         onAudioSample?(sampleBuffer)
     }
 }
@@ -166,34 +174,37 @@ final class GameAudioConverter {
     }
 
     func normalize(data: Data, frameCount: UInt32, sampleRate: Double, channels: UInt32) -> Data {
-        let actualSampleRate = sampleRate > 0 ? sampleRate : 48_000
+        let actualSampleRate = sampleRate.isFinite && sampleRate > 0 ? sampleRate : 48_000
         let actualChannels = max(1, channels)
+        let bytesPerFrame = Int(actualChannels) * MemoryLayout<Int16>.size
+        let resolvedFrameCount = frameCount > 0 ? Int(frameCount) : data.count / bytesPerFrame
+        guard resolvedFrameCount > 0, resolvedFrameCount <= data.count / bytesPerFrame else { return Data() }
         if actualSampleRate == 48_000 && actualChannels == 2 {
-            return data
+            return Data(data.prefix(resolvedFrameCount * bytesPerFrame))
         }
         guard let inputFormat = AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: actualSampleRate, channels: AVAudioChannelCount(actualChannels), interleaved: true) else {
-            return data
+            return Data()
         }
         if converter == nil || cachedInputFormat != inputFormat {
-            guard let newConverter = AVAudioConverter(from: inputFormat, to: targetFormat) else { return data }
+            guard let newConverter = AVAudioConverter(from: inputFormat, to: targetFormat) else { return Data() }
             converter = newConverter
             cachedInputFormat = inputFormat
         }
-        guard let converter else { return data }
+        guard let converter else { return Data() }
 
-        let inputFrameCount = AVAudioFrameCount(frameCount > 0 ? frameCount : UInt32(data.count / (Int(actualChannels) * 2)))
+        let inputFrameCount = AVAudioFrameCount(resolvedFrameCount)
         guard inputFrameCount > 0,
-              let inputBuffer = AVAudioPCMBuffer(pcmFormat: inputFormat, frameCapacity: inputFrameCount) else { return data }
+              let inputBuffer = AVAudioPCMBuffer(pcmFormat: inputFormat, frameCapacity: inputFrameCount) else { return Data() }
         inputBuffer.frameLength = inputFrameCount
         data.withUnsafeBytes { raw in
             if let src = raw.baseAddress, let dest = inputBuffer.int16ChannelData?[0] {
-                memcpy(dest, src, min(data.count, Int(inputFrameCount) * Int(actualChannels) * 2))
+                memcpy(dest, src, resolvedFrameCount * bytesPerFrame)
             }
         }
 
         let ratio = targetFormat.sampleRate / actualSampleRate
         let outputFrameCapacity = AVAudioFrameCount(Double(inputFrameCount) * ratio + 32)
-        guard let outputBuffer = AVAudioPCMBuffer(pcmFormat: targetFormat, frameCapacity: outputFrameCapacity) else { return data }
+        guard let outputBuffer = AVAudioPCMBuffer(pcmFormat: targetFormat, frameCapacity: outputFrameCapacity) else { return Data() }
 
         var error: NSError?
         var didProvideInput = false
@@ -208,7 +219,7 @@ final class GameAudioConverter {
             }
         }
         guard (status == .haveData || status == .inputRanDry), outputBuffer.frameLength > 0, let channelData = outputBuffer.int16ChannelData else {
-            return data
+            return Data()
         }
         let byteCount = Int(outputBuffer.frameLength) * 2 * MemoryLayout<Int16>.size
         return Data(bytes: channelData[0], count: byteCount)
