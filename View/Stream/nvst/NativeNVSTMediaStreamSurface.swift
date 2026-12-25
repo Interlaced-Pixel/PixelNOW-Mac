@@ -1936,7 +1936,7 @@ struct NativeNVSTMediaStreamSurface: View {
                 let metalFXDesc = nativeView?.currentNVSTCoreRenderer?.metalFXStatusDescription
                     ?? (streamUpscalingMode == StreamPreferences.upscalingModeValueMetalFX ? "Enabled" : "Off")
                 nativeHUDDetailRow(label: "MetalFX State", value: metalFXDesc)
-                let targetResolutionText = streamUpscalingMode == StreamPreferences.upscalingModeValueMetalFX ? "3840 × 2160" : "Off"
+                let targetResolutionText = streamUpscalingMode == StreamPreferences.upscalingModeValueMetalFX ? "Up to 3840 × 2160" : "Off"
                 nativeHUDDetailRow(label: "Target", value: targetResolutionText)
                 nativeHUDDetailRow(label: "Resolution", value: "\(profile.resolution.width) x \(profile.resolution.height)")
                 nativeHUDDetailRow(label: "Frame Rate", value: "\(profile.fps) FPS")

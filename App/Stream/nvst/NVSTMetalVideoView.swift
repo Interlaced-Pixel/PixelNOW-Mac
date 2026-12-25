@@ -175,8 +175,16 @@ final class NVSTMetalFXUpscaler: NSObject {
 }
 
 private enum NVSTMetalFXOutputResolution {
-    static let width = 3840
-    static let height = 2160
+    static func dimensions(forSourceWidth sourceWidth: Int, height sourceHeight: Int) -> (width: Int, height: Int) {
+        let maximumWidth = 3840
+        let maximumHeight = 2160
+        if Double(sourceWidth) / Double(sourceHeight) >= Double(maximumWidth) / Double(maximumHeight) {
+            let height = max(2, Int((Double(maximumWidth) * Double(sourceHeight) / Double(sourceWidth)).rounded(.down)) & ~1)
+            return (maximumWidth, height)
+        }
+        let width = max(2, Int((Double(maximumHeight) * Double(sourceWidth) / Double(sourceHeight)).rounded(.down)) & ~1)
+        return (width, maximumHeight)
+    }
 }
 
 final class NVSTPixelBufferHolder: @unchecked Sendable {
@@ -772,22 +780,43 @@ public final class NVSTMetalVideoView: NSView, MTKViewDelegate {
         from source: any MTLTexture,
         to destination: any MTLTexture,
         commandBuffer: any MTLCommandBuffer
-    ) {
-        guard let blit = commandBuffer.makeBlitCommandEncoder() else { return }
-        let width = min(source.width, destination.width)
-        let height = min(source.height, destination.height)
+    ) -> Bool {
+        guard source.width == destination.width,
+              source.height == destination.height,
+              source.pixelFormat == destination.pixelFormat,
+              let blit = commandBuffer.makeBlitCommandEncoder() else { return false }
         blit.copy(
             from: source,
             sourceSlice: 0,
             sourceLevel: 0,
             sourceOrigin: MTLOrigin(x: 0, y: 0, z: 0),
-            sourceSize: MTLSize(width: width, height: height, depth: 1),
+            sourceSize: MTLSize(width: source.width, height: source.height, depth: 1),
             to: destination,
             destinationSlice: 0,
             destinationLevel: 0,
             destinationOrigin: MTLOrigin(x: 0, y: 0, z: 0)
         )
         blit.endEncoding()
+        return true
+    }
+
+    private func imageFittedToDrawable(_ image: CIImage, width: Int, height: Int) -> CIImage {
+        let bounds = CGRect(x: 0, y: 0, width: width, height: height)
+        let extent = image.extent
+        guard extent.width > 0, extent.height > 0 else { return CIImage(color: CIColor(red: 0, green: 0, blue: 0, alpha: 1)).cropped(to: bounds) }
+        let scale = min(CGFloat(width) / extent.width, CGFloat(height) / extent.height)
+        let contentWidth = extent.width * scale
+        let contentHeight = extent.height * scale
+        let fitted = image
+            .transformed(by: CGAffineTransform(translationX: -extent.minX, y: -extent.minY))
+            .transformed(by: CGAffineTransform(scaleX: scale, y: scale))
+            .transformed(by: CGAffineTransform(
+                translationX: (CGFloat(width) - contentWidth) / 2,
+                y: (CGFloat(height) - contentHeight) / 2
+            ))
+        guard contentWidth < CGFloat(width) || contentHeight < CGFloat(height) else { return fitted }
+        let background = CIImage(color: CIColor(red: 0, green: 0, blue: 0, alpha: 1)).cropped(to: bounds)
+        return fitted.composited(over: background)
     }
 
     public func mtkView(_ view: MTKView, drawableSizeWillChange size: CGSize) {
@@ -875,8 +904,9 @@ public final class NVSTMetalVideoView: NSView, MTKViewDelegate {
             return
         }
 
-        let targetWidth = NVSTMetalFXOutputResolution.width
-        let targetHeight = NVSTMetalFXOutputResolution.height
+        let target = NVSTMetalFXOutputResolution.dimensions(forSourceWidth: sourceWidth, height: sourceHeight)
+        let targetWidth = target.width
+        let targetHeight = target.height
         let isScalingUp = sourceWidth <= targetWidth && sourceHeight <= targetHeight
             && (sourceWidth < targetWidth || sourceHeight < targetHeight)
         let shouldUpscale = isMetalFXEnabled && upscaler.isAvailable && isScalingUp
@@ -931,14 +961,15 @@ public final class NVSTMetalVideoView: NSView, MTKViewDelegate {
                         mipmapped: false
                     )
                     textureDesc.usage = [.shaderRead, .shaderWrite, .renderTarget]
-                    if let ioTexture = device.makeTexture(descriptor: textureDesc, iosurface: ioSurface.takeUnretainedValue(), plane: 0) {
-                        copyTexture(from: outputTexture, to: ioTexture, commandBuffer: commandBuffer)
+                    if let ioTexture = device.makeTexture(descriptor: textureDesc, iosurface: ioSurface.takeUnretainedValue(), plane: 0),
+                       copyTexture(from: outputTexture, to: ioTexture, commandBuffer: commandBuffer) {
                         final class SendableBufferHolder: @unchecked Sendable {
                             let buffer: CVPixelBuffer
                             init(_ buffer: CVPixelBuffer) { self.buffer = buffer }
                         }
                         let holder = SendableBufferHolder(enhancedBuffer)
-                        commandBuffer.addCompletedHandler { _ in
+                        commandBuffer.addCompletedHandler { buffer in
+                            guard buffer.status == .completed else { return }
                             enhancedSink(holder.buffer, time)
                         }
                     }
@@ -952,10 +983,7 @@ public final class NVSTMetalVideoView: NSView, MTKViewDelegate {
                 if !usesDrawableForUpscaling {
                     guard let upscaledImage = CIImage(mtlTexture: outputTexture, options: [.colorSpace: colorSpace]) else {
                         updateMetalFXState(.fallback(reason: "4K output texture could not be displayed"))
-                        let fallbackImage = sourceImage.transformed(by: CGAffineTransform(
-                            scaleX: CGFloat(drawableWidth) / CGFloat(sourceWidth),
-                            y: CGFloat(drawableHeight) / CGFloat(sourceHeight)
-                        ))
+                        let fallbackImage = imageFittedToDrawable(sourceImage, width: drawableWidth, height: drawableHeight)
                         ciContext.render(
                             fallbackImage,
                             to: currentDrawable.texture,
@@ -967,10 +995,10 @@ public final class NVSTMetalVideoView: NSView, MTKViewDelegate {
                         commandBuffer.commit()
                         return
                     }
-                    let displayedImage = upscaledImage.transformed(by: CGAffineTransform(
-                        scaleX: CGFloat(drawableWidth) / CGFloat(targetWidth),
-                        y: CGFloat(drawableHeight) / CGFloat(targetHeight)
-                    ))
+                    let displayOrientedImage = upscaledImage
+                        .transformed(by: CGAffineTransform(scaleX: 1, y: -1))
+                        .transformed(by: CGAffineTransform(translationX: 0, y: CGFloat(targetHeight)))
+                    let displayedImage = imageFittedToDrawable(displayOrientedImage, width: drawableWidth, height: drawableHeight)
                     ciContext.render(
                         displayedImage,
                         to: currentDrawable.texture,
@@ -1005,11 +1033,7 @@ public final class NVSTMetalVideoView: NSView, MTKViewDelegate {
         }
 
         let renderBounds = CGRect(x: 0, y: 0, width: drawableWidth, height: drawableHeight)
-        let scaleX = CGFloat(drawableWidth) / CGFloat(sourceWidth)
-        let scaleY = CGFloat(drawableHeight) / CGFloat(sourceHeight)
-        let scaledImage = (scaleX == 1.0 && scaleY == 1.0)
-            ? sourceImage
-            : sourceImage.transformed(by: CGAffineTransform(scaleX: scaleX, y: scaleY))
+        let scaledImage = imageFittedToDrawable(sourceImage, width: drawableWidth, height: drawableHeight)
         ciContext.render(scaledImage, to: currentDrawable.texture, commandBuffer: commandBuffer, bounds: renderBounds, colorSpace: colorSpace)
         present(currentDrawable, with: commandBuffer, lifecycle: lifecycle)
         commandBuffer.commit()
