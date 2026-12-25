@@ -6,6 +6,16 @@
         <description>PixelNOW macOS application updates</description>
         <language>en</language>
         <item>
+            <title>1.84</title>
+            <pubDate>Thu, 24 Dec 2026 20:15:11 -0600</pubDate>
+            <sparkle:version>84</sparkle:version>
+            <sparkle:shortVersionString>1.84</sparkle:shortVersionString>
+            <sparkle:minimumSystemVersion>15.6</sparkle:minimumSystemVersion>
+            <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
+            <sparkle:releaseNotesLink>https://raw.githubusercontent.com/Interlaced-Pixel/PixelNOW-Mac/main/sparkle/PixelNOW-1.84-macOS.md</sparkle:releaseNotesLink>
+            <enclosure url="https://github.com/Interlaced-Pixel/PixelNOW-Mac/releases/download/v1.84/PixelNOW-1.84-macOS.zip" length="12906137" type="application/octet-stream" sparkle:edSignature="J5Wqm++SPYnXlOmpQ4lN10MWcR2rLrWnvP1kx07UFBtS0x4l8qdm8lKkQaOQKKQcX8zepurWvyQNQOy8OcRsCg=="/>
+        </item>
+        <item>
             <title>1.83</title>
             <pubDate>Sat, 17 Oct 2026 22:13:59 -0500</pubDate>
             <sparkle:version>83</sparkle:version>
@@ -24,16 +34,6 @@
             <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
             <sparkle:releaseNotesLink>https://raw.githubusercontent.com/Interlaced-Pixel/PixelNOW-Mac/main/sparkle/PixelNOW-1.82-macOS.md</sparkle:releaseNotesLink>
             <enclosure url="https://github.com/Interlaced-Pixel/PixelNOW-Mac/releases/download/v1.82/PixelNOW-1.82-macOS.zip" length="12896017" type="application/octet-stream" sparkle:edSignature="fZHWzLAltLPRdBIT8b7fCsnqIzwgTWhyTADifJk0Q+twhPo2G6uAKpLj58AzbyTJtII102lQHJt5UsVnM2ANAA=="/>
-        </item>
-        <item>
-            <title>1.81</title>
-            <pubDate>Tue, 13 Oct 2026 18:31:43 -0500</pubDate>
-            <sparkle:version>81</sparkle:version>
-            <sparkle:shortVersionString>1.81</sparkle:shortVersionString>
-            <sparkle:minimumSystemVersion>15.6</sparkle:minimumSystemVersion>
-            <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
-            <sparkle:releaseNotesLink>https://raw.githubusercontent.com/Interlaced-Pixel/PixelNOW-Mac/main/sparkle/PixelNOW-1.81-macOS.md</sparkle:releaseNotesLink>
-            <enclosure url="https://github.com/Interlaced-Pixel/PixelNOW-Mac/releases/download/v1.81/PixelNOW-1.81-macOS.zip" length="12797768" type="application/octet-stream" sparkle:edSignature="PeiLB4cWbpP7qUYplUAvTxa2MGCQ964BEFb25SpCJrfoEwNZjr3UG6wfCI223aGcaZCL/oABFk+J5GaeK2uxAQ=="/>
         </item>
     </channel>
 </rss>
