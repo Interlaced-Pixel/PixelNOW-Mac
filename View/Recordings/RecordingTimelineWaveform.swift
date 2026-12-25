@@ -13,6 +13,7 @@ enum RecordingTimelineWaveformCache {
             await readWaveform(url: url, startSeconds: startSeconds, endSeconds: endSeconds, bucketCount: bucketCount)
         }
         let values = await withTaskCancellationHandler(operation: { await worker.value }, onCancel: { worker.cancel() })
+        guard !Task.isCancelled else { return values }
         if cache.count >= 128 { cache.removeAll(keepingCapacity: true) }
         cache[key] = values
         return values
