@@ -5,28 +5,8 @@ set -eu
 metadata_path="${TARGET_BUILD_DIR:?}/${UNLOCALIZED_RESOURCES_FOLDER_PATH:?}/PixelNOWBuildMetadata.plist"
 metadata_directory=$(dirname "$metadata_path")
 
-repository_metadata="${SRCROOT:?}/.git"
-head_contents=$(/bin/cat "$repository_metadata/HEAD")
-
-case "$head_contents" in
-	"ref: "*)
-		head_reference=${head_contents#ref: }
-		if [ -r "$repository_metadata/$head_reference" ]; then
-			git_hash=$(/usr/bin/cut -c 1-8 "$repository_metadata/$head_reference")
-		elif [ -r "$repository_metadata/packed-refs" ]; then
-			git_hash=$(/usr/bin/awk -v reference="$head_reference" '$2 == reference { print substr($1, 1, 8); exit }' "$repository_metadata/packed-refs")
-		else
-			git_hash=Unavailable
-		fi
-		;;
-	*)
-		git_hash=$(/usr/bin/printf '%s' "$head_contents" | /usr/bin/cut -c 1-8)
-		;;
-esac
-
-if [ -z "$git_hash" ]; then
-	git_hash=Unavailable
-fi
+git_hash=$(/usr/bin/git -C "${SRCROOT:?}" rev-parse --short=8 HEAD 2>/dev/null || true)
+git_hash=${git_hash:-Unavailable}
 build_date=$(/bin/date -u '+%Y-%m-%d %H:%M UTC')
 
 /bin/mkdir -p "$metadata_directory"
