@@ -761,9 +761,12 @@ extension NVSTCoreTransport {
 
         if connectedGamepadIndices.isEmpty { connectedGamepadIndices = [0] }
         let activationBitmap = NvstGamepadEvent.connectedBitmap(for: connectedGamepadIndices)
-        sent.append("descriptor=\(bundle.sendControl(NvstInputActivation.deviceDescriptor(timestampMicroseconds: sessionElapsedMicroseconds(), connectedBitmap: activationBitmap)))")
-
-        registeredGamepadBitmap = activationBitmap
+        inputState.setConnectedGamepadBitmap(activationBitmap)
+        let descriptorSent = bundle.sendControl(NvstInputActivation.deviceDescriptor(
+            timestampMicroseconds: sessionElapsedMicroseconds(), connectedBitmap: activationBitmap))
+        sent.append("descriptor=\(descriptorSent)")
+        if descriptorSent { registeredGamepadBitmap = activationBitmap }
+        inputState.noteGamepadRegistration(activationBitmap, accepted: descriptorSent)
 
         sent.append("cursorCapture=\(bundle.sendControl(NvstInputActivation.mouseCursorCapture(isEnabled: true)))")
         sent.append("cursorTrack=\(bundle.sendControl(NvstInputActivation.mimicRemoteCursor(isEnabled: true)))")

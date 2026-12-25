@@ -30,7 +30,9 @@ extension NVSTCoreTransport {
             guard !hidPassthroughActive.contains(padIndex) else { return }
             let bitmap = NvstGamepadEvent.connectedBitmap(for: connectedGamepadIndices)
             if registeredGamepadBitmap != bitmap {
-                sendGamepadRegistration(bitmap: bitmap, bundle: bundle, reason: "pad \(padIndex) input")
+                guard sendGamepadRegistration(bitmap: bitmap, bundle: bundle, reason: "pad \(padIndex) input") else {
+                    throw NativeNVSTError.transportFailed("The NVST control channel rejected gamepad registration.")
+                }
             }
             let sequence = (gamepadSequences[UInt16(padIndex)] ?? 0) &+ 1
             gamepadSequences[UInt16(padIndex)] = sequence
@@ -101,12 +103,21 @@ extension NVSTCoreTransport {
         if case .gamepad(let state) = event {
             let padIndex = state.playerIndex
             guard (0..<4).contains(padIndex) else { return }
+            let registration = inputState.gamepadRegistrationState()
+            guard registration.connected & (UInt16(1) << padIndex) != 0 else { return }
+            if registration.needsRegistration {
+                let accepted = bundle.sendControl(NvstInputActivation.deviceDescriptor(
+                    timestampMicroseconds: clock.elapsedMicroseconds(),
+                    connectedBitmap: registration.connected
+                ))
+                inputState.noteGamepadRegistration(registration.connected, accepted: accepted)
+                guard accepted else { return }
+            }
             // If HID passthrough is active for this slot, suppress XInput translation.
             guard !inputState.isHidActive(slot: padIndex) else { return }
             let sequence = inputState.nextGamepadSequence(padIndex: UInt16(padIndex))
             let (lx, ly) = Self.deadzoned(state.leftStickX, state.leftStickY, inputState.leftStickDeadzone)
             let (rx, ry) = Self.deadzoned(state.rightStickX, state.rightStickY, inputState.rightStickDeadzone)
-            let bitmap: UInt8 = 1 << padIndex
             let packet = NvstGamepadEvent(
                 sequence: sequence,
                 timestampMicroseconds: clock.elapsedMicroseconds(),
@@ -118,7 +129,7 @@ extension NVSTCoreTransport {
                 rightStickX: NvstGamepadEvent.axis(rx),
                 rightStickY: NvstGamepadEvent.axis(ry),
                 gamepadIndex: UInt16(padIndex),
-                connectedBitmap: UInt16(bitmap)
+                connectedBitmap: registration.connected
             )
             let sendStart = DispatchTime.now().uptimeNanoseconds
             if let encoded = try? packet.command.encoded {
@@ -333,14 +344,17 @@ extension NVSTCoreTransport {
     public func updateGamepadTopology(_ topology: NativeNVSTGamepadTopology) async throws {
         let indices = Set(topology.playerIndices).isEmpty ? Set([0]) : Set(topology.playerIndices)
         connectedGamepadIndices = indices
+        let bitmap = NvstGamepadEvent.connectedBitmap(for: indices)
+        inputState.setConnectedGamepadBitmap(bitmap)
 
         gamepadSequences = gamepadSequences.filter { indices.contains(Int($0.key)) }
         guard let bundle, bundle.isInputReady else {
             throw NativeNVSTError.transportFailed("NVST input is not negotiated yet.")
         }
-        let bitmap = NvstGamepadEvent.connectedBitmap(for: indices)
         if registeredGamepadBitmap != bitmap {
-            sendGamepadRegistration(bitmap: bitmap, bundle: bundle, reason: "topology \(indices.sorted())")
+            guard sendGamepadRegistration(bitmap: bitmap, bundle: bundle, reason: "topology \(indices.sorted())") else {
+                throw NativeNVSTError.transportFailed("The NVST control channel rejected gamepad registration.")
+            }
         }
 
         // Clean up disconnected slots that were active or pending HID passthrough
@@ -366,12 +380,14 @@ extension NVSTCoreTransport {
         }
     }
 
-    func sendGamepadRegistration(bitmap: UInt16, bundle: NvstBundle, reason: String) {
+    func sendGamepadRegistration(bitmap: UInt16, bundle: NvstBundle, reason: String) -> Bool {
         let registered = bundle.sendControl(NvstInputActivation.deviceDescriptor(
             timestampMicroseconds: sessionElapsedMicroseconds(),
             connectedBitmap: bitmap))
-        registeredGamepadBitmap = bitmap
+        if registered { registeredGamepadBitmap = bitmap }
+        inputState.noteGamepadRegistration(bitmap, accepted: registered)
         logger?("NVST gamepad registration bitmap=0x\(String(bitmap, radix: 16)) reason=\(reason) sent=\(registered) inputReady=\(bundle.isInputReady) inputChannelOpen=\(bundle.isInputChannelOpen)")
+        return registered
     }
 
     public func setMicrophoneConfiguration(_ configuration: NativeNVSTMicrophoneConfiguration) async throws {

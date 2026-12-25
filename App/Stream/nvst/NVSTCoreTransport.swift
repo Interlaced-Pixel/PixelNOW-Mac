@@ -29,6 +29,8 @@ final class NvstInputState: @unchecked Sendable {
     private var sendTotalMs: Double = 0
     private var sendPeakMs: Double = 0
     private var gamepadSequences: [UInt16: UInt16] = [:]
+    private var connectedGamepadBitmap: UInt16 = 0
+    private var registeredGamepadBitmap: UInt16?
 
     var leftStickDeadzone: Float = 0.12
     var rightStickDeadzone: Float = 0.13
@@ -46,6 +48,31 @@ final class NvstInputState: @unchecked Sendable {
         let seq = (gamepadSequences[padIndex] ?? 0) &+ 1
         gamepadSequences[padIndex] = seq
         return seq
+    }
+
+    func setConnectedGamepadBitmap(_ bitmap: UInt16) {
+        lock.lock()
+        connectedGamepadBitmap = bitmap
+        lock.unlock()
+    }
+
+    func gamepadRegistrationState() -> (connected: UInt16, needsRegistration: Bool) {
+        lock.lock()
+        defer { lock.unlock() }
+        return (connectedGamepadBitmap, registeredGamepadBitmap != connectedGamepadBitmap)
+    }
+
+    func noteGamepadRegistration(_ bitmap: UInt16, accepted: Bool) {
+        guard accepted else { return }
+        lock.lock()
+        if connectedGamepadBitmap == bitmap { registeredGamepadBitmap = bitmap }
+        lock.unlock()
+    }
+
+    func resetGamepadRegistration() {
+        lock.lock()
+        registeredGamepadBitmap = nil
+        lock.unlock()
     }
 
     func noteSend(durationMs: Double) {
@@ -759,6 +786,7 @@ extension NVSTCoreTransport {
         didActivateInput = false
         didAnnounceClientState = false
         registeredGamepadBitmap = nil
+        inputState.resetGamepadRegistration()
         hidPassthroughActive.removeAll()
         hidSequences.removeAll()
         pendingHidRegistrations.removeAll()
